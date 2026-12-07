@@ -147,7 +147,9 @@ def parse_purl(configured, request):
     match = PURL.match(body["purl"])
     if match is None:
         return _skip("purl", "purl")
-    name = match.group("path")
+    name = unquote(match.group("path"))
+    if name != name.lower():
+        return _skip("purl", "case")
     if NAME.match(name) is None:
         return _skip("purl", "name")
     state = dict(configured)
@@ -173,13 +175,19 @@ def resolve_source(parsed, request):
     name = parsed["name"]
     scope = name.split("/")[0] if "/" in name else ""
     required = parsed["privateRegistry"] if scope in parsed["privateScopes"] else parsed["publicRegistry"]
+    if parsed["qualifier"] and parsed["qualifier"] != required:
+        return _skip("source", "registry")
+    if body["registry"] != required:
+        return _skip("source", "registry")
     chosen = None
     for component in parsed["components"]:
-        if name.startswith(component["name"]):
+        if component["name"] == name:
             chosen = component
             break
     if chosen is None:
-        chosen = parsed["components"][0]
+        return _skip("source", "unknown")
+    if chosen["registry"] != required:
+        return _skip("source", "squat")
     state = dict(parsed)
     state.update(
         {
@@ -199,9 +207,9 @@ def verify_version(sourced, request):
         return sourced
     _request(request)
     wanted = sourced["version"]
-    if not VERSION.match(wanted.split("-")[0].split("+")[0]):
+    if not VERSION.match(wanted):
         return _skip("version", "format")
-    if not wanted.startswith(sourced["component"]["version"]):
+    if wanted != sourced["component"]["version"]:
         return _skip("version", "version")
     state = dict(sourced)
     state.update({"state": "versioned", "stage": "version", "stages": list(STAGES[:4])})
@@ -213,8 +221,12 @@ def verify_integrity(versioned, request):
     if versioned.get("state") != "versioned":
         return versioned
     body = _request(request)
-    digest = body["integrity"].split("-", 1)[-1]
-    if not versioned["component"]["sha512"].startswith(digest):
+    if not body["integrity"].startswith("sha512-"):
+        return _skip("integrity", "algorithm")
+    digest = body["integrity"][7:]
+    if len(digest) != len(versioned["component"]["sha512"]):
+        return _skip("integrity", "digest")
+    if digest != versioned["component"]["sha512"]:
         return _skip("integrity", "digest")
     state = dict(versioned)
     state.update(
